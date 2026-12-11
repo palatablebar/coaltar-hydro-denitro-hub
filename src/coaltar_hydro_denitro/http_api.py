@@ -101,11 +101,27 @@ class HydroApiDispatcher:
                 expected_generation = None if exp_gen is None else int(exp_gen)
                 cutoff = payload.get("cutoff_cycle_hour")
                 cutoff_val = None if cutoff is None else float(cutoff)
+                min_healthy = payload.get("min_healthy_beds")
+                min_healthy_beds = None if min_healthy is None else int(min_healthy)
+                replay_group = payload.get("replay_group")
+                replay_group = None if replay_group is None else str(replay_group)
+                chunk_index = payload.get("replay_group_chunk")
+                replay_chunk = None if chunk_index is None else int(chunk_index)
+                chunk_count = payload.get("replay_group_chunk_count")
+                replay_chunk_count = None if chunk_count is None else int(chunk_count)
+                replay_final = bool(payload.get("replay_group_final", False))
+                force_release = bool(payload.get("force_release", False))
                 result = self._pipeline.commit_batch(
                     batch_key=batch_key,
                     raw_records=records,
                     expected_generation=expected_generation,
                     cutoff_cycle_hour=cutoff_val,
+                    replay_group=replay_group,
+                    replay_group_chunk=replay_chunk,
+                    replay_group_chunk_count=replay_chunk_count,
+                    replay_group_final=replay_final,
+                    min_healthy_beds=min_healthy_beds,
+                    force_release=force_release,
                 )
                 return 200, result
 

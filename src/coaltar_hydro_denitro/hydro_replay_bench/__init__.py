@@ -1,6 +1,7 @@
 """Six-mode numerical parity verifier, fault-replay harness, and memory benchmark."""
 
 from .contracts import (
+    CokingReplayReport,
     FaultReplayReport,
     FaultScenarioCheck,
     MemoryBenchReport,
@@ -10,6 +11,7 @@ from .contracts import (
 from .service import HydroReplayBenchmarker
 
 __all__ = [
+    "CokingReplayReport",
     "FaultReplayReport",
     "FaultScenarioCheck",
     "HydroReplayBenchmarker",

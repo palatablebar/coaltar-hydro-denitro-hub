@@ -24,8 +24,22 @@ Run the built-in CLI workflows:
 PYTHONPATH=src python3 -m coaltar_hydro_denitro demo
 PYTHONPATH=src python3 -m coaltar_hydro_denitro bench --items 300 --batches 15
 PYTHONPATH=src python3 -m coaltar_hydro_denitro fault-replay
+PYTHONPATH=src python3 -m coaltar_hydro_denitro coking-replay
 PYTHONPATH=src python3 -m coaltar_hydro_denitro serve --host 127.0.0.1 --port 8000
 ```
+
+`coking-replay` replays the exact field incident from the task: a severely coked
+bottom bed (rising temperature, collapsing denitrogenation), a large hydrogen
+partial-pressure offset on one train, and constant LHSV. It verifies that (1) the
+quarantined bed is evaluated **before** the gradient step and never reaches the
+scaler/fold/optimizer snapshots persisted to SQLite, (2) after a rollback to the
+genesis fence, partitioned replay submitted through the same `/api/v1/beds/commit`
+interface (`replay_group` + `replay_group_final`) is bit-identical to one whole
+batch commit (weights, bias, readout digest, and predictions, `max_abs_diff == 0`),
+(3) the healthy-bed quorum ruling in the receipt (`released` / `quorum_hold` with a
+human-readable `decision_reason`, plus `force_release` override), and (4) the
+full-load 300/15 time and peak-memory budgets held at the pre-change status quo
+(~110 ms / ~148 KiB traced baseline; regression caps 2000 ms / 4096 KiB).
 
 ## Architecture & Domain Modules
 
@@ -35,9 +49,9 @@ The package under `src/coaltar_hydro_denitro/` is organized into seven physicall
 - `denitro_scale_norm`: Computes first-active-bed shifted central-moment scaling with exact rational anchor rebasing so high-baseline temperatures and pressures resist cancellation error, while guarding zero-variance and empty-bed states.
 - `reactor_shard_fold`: Accumulates weighted feature moments, targets, and cross-products using exact rational arithmetic quantized to 11 decimals on readout, ensuring algebraic equivalence across execution topologies and exact late-bed retraction deltas.
 - `hydro_grad_accum`: Stages micro-batch gradients in exact rational form, applies L2 norm clipping, cycle-decay learning rate schedules, and diagonal second-moment damping, while enforcing catalyst generation fencing and wiping staged buffers on rollback.
-- `coking_drift_gate`: Monitors cross-batch catalyst coking drift, normalizes per-bed routing weights via overflow/underflow-safe max-shifted exponentials, quarantines severely fouled outlier beds, and fences state by catalyst generation.
+- `coking_drift_gate`: Monitors cross-batch catalyst coking drift, normalizes per-bed routing weights via overflow/underflow-safe max-shifted exponentials, quarantines severely fouled outlier beds, fences state by catalyst generation, and adjudicates a healthy-bed quorum (`min_healthy_beds`, default 3): quorum met -> `released`; too few healthy beds -> `quorum_hold` (telemetry and quarantine state are audited and persisted while the model stays frozen at the last certified weights; `force_release` records an operator override). In `pipeline.commit_batch` the gate runs **before** any scaling/fold/gradient mutation, so quarantined samples never affect the persisted model.
 - `bed_ckpt_ledger`: Persists multi-module checkpoints in SQLite (`WAL` journal mode, `BEGIN IMMEDIATE` transactions) across `bed_generations`, `catalyst_commits`, and `retracted_beds`, enforcing optimistic generation locks, idempotent batch-key replay/conflict checks, late retractions, and fenced rollbacks.
-- `hydro_replay_bench`: Verifies six-mode numerical parity (`single_item`, `micro_batch`, `full_batch`, `shuffled`, `sharded`, `padded`), executes rollback/retraction fault-replay checks, and profiles bounded linear memory via `tracemalloc`.
+- `hydro_replay_bench`: Verifies six-mode numerical parity (`single_item`, `micro_batch`, `full_batch`, `shuffled`, `sharded`, `padded`), executes rollback/retraction fault-replay checks, profiles bounded linear memory via `tracemalloc`, and runs the coking-gated rollback split-vs-whole replay with quorum adjudication and full-load performance budgets (`coking-replay`).
 
 ## HTTP API & Configuration
 
@@ -47,7 +61,7 @@ The built-in `ThreadingHTTPServer` exposes:
 
 - `GET /healthz`: Liveness status, active generation ID, and SQLite journal mode.
 - `GET /routes`: Machine-readable list of registered endpoints.
-- `POST /api/v1/beds/commit`: Validate, scale, fold, step gradients, evaluate coking drift, and commit a catalyst telemetry batch with idempotency and optimistic generation checks.
+- `POST /api/v1/beds/commit`: Validate, gate coking drift **before** the model step, adjudicate the healthy-bed quorum, scale/fold/step only healthy samples, and commit a catalyst telemetry batch with idempotency and optimistic generation checks. The receipt adds `decision` (`released`/`quorum_hold`), `decision_code`, `decision_reason`, `adjudication` (counts/thresholds/`model_updated`/`operator_override`), `excluded_sample_ids`, and `excluded_bed_keys`. Optional request fields `min_healthy_beds` and `force_release` tune/override the ruling. A split replay of one logical corpus reuses this endpoint with `replay_group`, `replay_group_chunk`, `replay_group_chunk_count`, and `replay_group_final`; intermediate chunks return `committed: false` staging receipts, and the final chunk returns the single canonical whole-corpus receipt.
 - `GET /api/v1/beds/state`: Inspect active generation, step index, quantized feature moments, optimizer weights, staged buffer count, and quarantined beds.
 - `POST /api/v1/beds/rollback`: Atomically restore checkpoints across ledger, scaler, rational fold, gradient accumulator, and drift gate under a new monotonic generation fence.
 - `POST /api/v1/beds/parity`: Run the six-mode numerical equivalence check on provided or synthetic catalyst bed telemetry.

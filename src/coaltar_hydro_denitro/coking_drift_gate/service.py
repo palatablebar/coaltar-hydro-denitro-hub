@@ -9,12 +9,115 @@ from typing import Iterable, Mapping
 from ..catalyst_bed_slice.contracts import BedTelemetrySample
 from ..reactor_shard_fold.contracts import FoldQuantizedReadout
 from .contracts import (
+    BatchAdjudication,
     BedCokingStatus,
     CokingDriftConfig,
     CokingGateReport,
+    DECISION_QUORUM_HOLD,
+    DECISION_RELEASED,
+    CODE_NO_HEALTHY_BEDS,
+    CODE_OPERATOR_OVERRIDE,
+    CODE_QUORUM_INSUFFICIENT,
+    CODE_QUORUM_MET,
     DriftGateGenerationError,
     DriftGateState,
 )
+
+
+def adjudicate_batch(
+    report: CokingGateReport,
+    healthy_sample_count: int,
+    excluded_sample_count: int,
+    required_healthy_beds: int,
+    force_release: bool = False,
+) -> BatchAdjudication:
+    """Rule whether a gated batch may update the persisted model.
+
+    The ruling is deliberately a third path between blind release (a tiny set
+    of good beds makes predictions volatile) and a whole-batch pause (which
+    stalls scheduling): a sub-quorum batch is accepted and audited but the
+    model update is withheld (``quorum_hold``); the schedule continues on the
+    last quorum-certified model. An explicit operator override may release a
+    sub-quorum batch and is recorded in the receipt reason.
+    """
+    required = max(1, int(required_healthy_beds))
+    healthy_beds = int(report.healthy_bed_count)
+    quarantined_beds = len(report.quarantined_beds)
+
+    if healthy_sample_count <= 0 or healthy_beds == 0:
+        return BatchAdjudication(
+            decision=DECISION_QUORUM_HOLD,
+            decision_code=CODE_NO_HEALTHY_BEDS,
+            reason=(
+                f"quorum_hold: no healthy beds remain after coking quarantine "
+                f"(quarantined={quarantined_beds}, excluded_samples={excluded_sample_count}); "
+                "telemetry acknowledged and audit checkpoint persisted, model frozen at the "
+                "last certified weights; route the batch for review or replay after bed recovery"
+            ),
+            required_healthy_beds=required,
+            healthy_bed_count=0,
+            quarantined_bed_count=quarantined_beds,
+            healthy_sample_count=0,
+            excluded_sample_count=int(excluded_sample_count),
+            model_updated=False,
+            operator_override=False,
+        )
+
+    if healthy_beds >= required:
+        return BatchAdjudication(
+            decision=DECISION_RELEASED,
+            decision_code=CODE_QUORUM_MET,
+            reason=(
+                f"released: quorum met with {healthy_beds} healthy bed(s) >= required {required}; "
+                f"{quarantined_beds} coked/quarantined bed(s) and {excluded_sample_count} sample(s) "
+                "excluded from scaling, folding, gradients, and persisted weights"
+            ),
+            required_healthy_beds=required,
+            healthy_bed_count=healthy_beds,
+            quarantined_bed_count=quarantined_beds,
+            healthy_sample_count=int(healthy_sample_count),
+            excluded_sample_count=int(excluded_sample_count),
+            model_updated=True,
+            operator_override=False,
+        )
+
+    if force_release:
+        return BatchAdjudication(
+            decision=DECISION_RELEASED,
+            decision_code=CODE_OPERATOR_OVERRIDE,
+            reason=(
+                f"released_by_operator_override: only {healthy_beds} healthy bed(s) < required "
+                f"{required}; {excluded_sample_count} coked sample(s) still excluded; operator "
+                "explicitly accepted the elevated prediction variance for this batch"
+            ),
+            required_healthy_beds=required,
+            healthy_bed_count=healthy_beds,
+            quarantined_bed_count=quarantined_beds,
+            healthy_sample_count=int(healthy_sample_count),
+            excluded_sample_count=int(excluded_sample_count),
+            model_updated=True,
+            operator_override=True,
+        )
+
+    return BatchAdjudication(
+        decision=DECISION_QUORUM_HOLD,
+        decision_code=CODE_QUORUM_INSUFFICIENT,
+        reason=(
+            f"quorum_hold: only {healthy_beds} healthy bed(s) < required {required} "
+            f"(healthy_samples={healthy_sample_count}, quarantined_beds={quarantined_beds}, "
+            f"excluded_samples={excluded_sample_count}); releasing would make predictions "
+            "volatile, so the model is frozen at the last quorum-certified checkpoint while "
+            "the batch receipt is persisted and scheduling continues on the last-good model; "
+            "replay after more healthy beds report or pass force_release to override"
+        ),
+        required_healthy_beds=required,
+        healthy_bed_count=healthy_beds,
+        quarantined_bed_count=quarantined_beds,
+        healthy_sample_count=int(healthy_sample_count),
+        excluded_sample_count=int(excluded_sample_count),
+        model_updated=False,
+        operator_override=False,
+    )
 
 
 class CokingDriftGate:
@@ -228,6 +331,20 @@ class CokingDriftGate:
             quarantined_beds=tuple(sorted(quarantined_set)),
             bed_statuses=statuses,
             normalized_weights=normalized_weights,
+        )
+
+    def adjudicate(
+        self,
+        report: CokingGateReport,
+        healthy_sample_count: int,
+        excluded_sample_count: int,
+        required_healthy_beds: int | None = None,
+        force_release: bool = False,
+    ) -> BatchAdjudication:
+        """Apply the configured healthy-bed quorum policy to a gate report."""
+        required = self._config.min_healthy_beds if required_healthy_beds is None else required_healthy_beds
+        return adjudicate_batch(
+            report, healthy_sample_count, excluded_sample_count, required, force_release
         )
 
     def export_snapshot(self) -> dict[str, object]:

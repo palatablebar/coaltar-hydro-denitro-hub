@@ -12,6 +12,7 @@
   "damping_epsilon": 1e-8,
   "drift_alert_threshold": 0.35,
   "quarantine_z_threshold": 3.5,
+  "min_healthy_beds": 3,
   "coking_temp_baseline_c": 395.0,
   "coking_pressure_baseline_mpa": 15.0,
   "db_path": ":memory:",

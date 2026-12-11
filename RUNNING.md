@@ -14,4 +14,6 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 PYTHONPATH=src python3 -m pytest -q
 ```
 
-请优先使用仓库自带的 CLI 子命令（如 `demo`/`run`、`bench`、`fuzz`/`fault-replay`）进行终端探测、压测与对抗验证；启动服务时直接沿用 README 里的本地命令，去掉 `docker compose exec -T app`。
+请优先使用仓库自带的 CLI 子命令（如 `demo`、`bench`、`fault-replay`、`coking-replay`）进行终端探测、压测与对抗验证；启动服务时直接沿用 README 里的本地命令，去掉 `docker compose exec -T app`。
+
+`coking-replay` 是题目工况的一键验收：结焦底床 + 氢分压大偏移 + 空速恒定，自动完成“污染提交与落盘权重核查 → 回滚到 genesis 栅栏 → 分组分批重放 → 与整批精确比对（权重/摘要/预测零差）→ 好床法定人数裁定回执 → 满载 300/15 耗时与峰值内存预算”，全部通过时退出码为 0。

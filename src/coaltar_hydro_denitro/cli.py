@@ -35,6 +35,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fault_cmd.add_argument("--seed", type=int, default=77, help="Deterministic sample seed")
 
+    coking_cmd = sub.add_parser(
+        "coking-replay",
+        help="Coked-bed gating, rollback split-vs-whole parity, quorum ruling, and perf budget",
+    )
+    coking_cmd.add_argument("--seed", type=int, default=2611, help="Deterministic scenario seed")
+    coking_cmd.add_argument("--chunk-size", type=int, default=4, help="Split replay chunk size")
+    coking_cmd.add_argument("--items", type=int, default=300, help="Full-load benchmark item count")
+    coking_cmd.add_argument("--batches", type=int, default=15, help="Full-load benchmark batch count")
+    coking_cmd.add_argument("--h2-offset-mpa", type=float, default=5.0, help="Large H2 partial-pressure offset")
+
     serve_cmd = sub.add_parser("serve", help="Start standard-library ThreadingHTTPServer API")
     serve_cmd.add_argument("--host", default="0.0.0.0", help="Bind host address")
     serve_cmd.add_argument("--port", type=int, default=8000, help="Bind port number")
@@ -103,7 +113,27 @@ def run_fault_replay_command(seed: int = 77) -> dict[str, object]:
     bench = HydroReplayBenchmarker()
     samples = bench.generate_synthetic_bed_samples(count=16, seed=seed)
     report = bench.run_fault_replay(samples)
-    return {"command": "fault-replay", **report.to_dict()}
+    # The coking-gated rollback replay (split-vs-whole parity, quorum ruling, and
+    # full-load budgets) rides along with the historical fault-replay workflow.
+    coking = bench.run_coking_replay(seed=2611, chunk_size=4, items=300, batches=15)
+    payload = {"command": "fault-replay", **report.to_dict(), "coking_replay": coking.to_dict()}
+    payload["coking_replay_all_passed"] = coking.all_passed
+    return payload
+
+
+def run_coking_replay_command(
+    seed: int = 2611,
+    chunk_size: int = 4,
+    items: int = 300,
+    batches: int = 15,
+    h2_offset_mpa: float = 5.0,
+) -> dict[str, object]:
+    """Execute the coking-gated rollback replay and quorum adjudication ritual."""
+    bench = HydroReplayBenchmarker()
+    report = bench.run_coking_replay(
+        seed=seed, chunk_size=chunk_size, items=items, batches=batches, h2_offset_mpa=h2_offset_mpa
+    )
+    return report.to_dict()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -124,6 +154,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "fault-replay":
         payload = run_fault_replay_command(seed=args.seed)
         print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if payload["all_passed"] and payload.get("coking_replay_all_passed", True) else 1
+
+    if args.command == "coking-replay":
+        payload = run_coking_replay_command(
+            seed=args.seed,
+            chunk_size=args.chunk_size,
+            items=args.items,
+            batches=args.batches,
+            h2_offset_mpa=args.h2_offset_mpa,
+        )
+        print(json.dumps(payload, indent=2, sort_keys=True))
         return 0 if payload["all_passed"] else 1
 
     if args.command == "serve":
@@ -140,6 +181,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             damping_epsilon=base_cfg.damping_epsilon,
             drift_alert_threshold=base_cfg.drift_alert_threshold,
             quarantine_z_threshold=base_cfg.quarantine_z_threshold,
+            min_healthy_beds=base_cfg.min_healthy_beds,
             coking_temp_baseline_c=base_cfg.coking_temp_baseline_c,
             coking_pressure_baseline_mpa=base_cfg.coking_pressure_baseline_mpa,
             db_path=args.db_path,
